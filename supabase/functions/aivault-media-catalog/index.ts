@@ -1,3 +1,4 @@
+import "../_shared/neural-bus.ts"; // neural bus (NEURAL_BUS_ON, default off)
 const KEY = "sb_publishable_ijiUkIvCMv-44aDAWx0t3A_iX1Viscf";
 const ORIGIN = "https://nl13741619-commits.github.io";
 Deno.serve((req: Request) => {

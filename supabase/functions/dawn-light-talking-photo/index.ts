@@ -1,3 +1,4 @@
+import "../_shared/neural-bus.ts"; // neural bus (NEURAL_BUS_ON, default off)
 import {protect} from "../_shared/media-auth.mjs";
 import {paidAllowed,PAID_DENIED} from "../_shared/paid_gate.ts";
 const headers={"Content-Type":"application/json","Cache-Control":"no-store","Access-Control-Allow-Origin":"https://nl13741619-commits.github.io","Vary":"Origin"};

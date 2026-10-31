@@ -1,3 +1,4 @@
+import "../_shared/neural-bus.ts"; // neural bus (NEURAL_BUS_ON, default off)
 import {protect} from '../_shared/media-auth.mjs';
 import {createStatus} from './status.mjs';
 const handler=createStatus({env:(name:string)=>Deno.env.get(name)});

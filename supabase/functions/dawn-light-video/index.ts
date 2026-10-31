@@ -1,3 +1,4 @@
+import "../_shared/neural-bus.ts"; // neural bus (NEURAL_BUS_ON, default off)
 import {protect} from "../_shared/media-auth.mjs";
 const serve = (handler: (req: Request) => Promise<Response>) => Deno.serve(protect(handler));
 import { paidAllowed, PAID_DENIED } from "../_shared/paid_gate.ts";

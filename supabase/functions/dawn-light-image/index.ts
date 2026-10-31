@@ -1,3 +1,4 @@
+import "../_shared/neural-bus.ts"; // neural bus (NEURAL_BUS_ON, default off)
 /**
  * Base 2 dawn-light-image — free path only.
  * Does NOT proxy Base 1 dark-star-image-generation / Gemini.

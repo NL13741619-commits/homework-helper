@@ -1,3 +1,4 @@
+import "../_shared/neural-bus.ts"; // neural bus (NEURAL_BUS_ON, default off)
 /**
  * dawn-own-tts — Base 2 free/self-host neural TTS stub.
  * NOT deployed by default. When deployed without GPU/weights → honest 503.
