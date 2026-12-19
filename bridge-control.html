@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIVAULT｜跨基地連線控制台</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b1020;color:#edf2ff;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px}.wrap{max-width:620px;margin:8vh auto;background:#141d33;border:1px solid #334363;border-radius:18px;padding:24px}h1{font-size:22px;margin:0 0 8px}p{color:#b9c6df}.muted{font-size:13px;color:#91a2c3}label{display:block;margin:20px 0 8px;font-weight:600}input{width:100%;padding:14px;border-radius:10px;border:1px solid #536789;background:#091225;color:white;font-size:15px}button{width:100%;margin-top:14px;padding:14px;border:0;border-radius:10px;background:#6be0a4;color:#092016;font-weight:700;font-size:16px}button.secondary{background:#a9c4ff;color:#101a31}button:disabled{opacity:.45}pre{white-space:pre-wrap;word-break:break-word;background:#081020;border:1px solid #344461;padding:14px;border-radius:10px;min-height:54px;color:#c9f7dd}.danger{color:#ffca9e}.token{user-select:all}.hidden{display:none}
+</style>
+</head>
+<body><main class="wrap">
+<h1>AIVAULT｜第一基地 ↔ 第二基地</h1>
+<p>以第二基地既有 Runtime 執行註冊與連線測試。不會把控制 Token 寫入瀏覽器儲存空間，也不會送到其他網站。</p>
+<label for="controller">第二基地 Controller Token（僅本頁暫時使用）</label>
+<input id="controller" type="password" autocomplete="off" placeholder="貼上已保存的一年期 Controller Token">
+<button id="health">檢查第一基地 Bridge</button>
+<button id="register" class="secondary">執行 REGISTER</button>
+<section id="handoff" class="hidden">
+<p class="danger"><b>一次性 Agent Token：</b>請立即複製，存入第二基地 Supabase Edge Function Secrets，名稱必須是 <b>FIRST_BASE_AGENT_TOKEN</b>。此頁不會保存它。</p>
+<pre id="agentToken" class="token"></pre>
+<button id="copy">複製 Agent Token</button>
+<p class="muted">儲存 Secret 後，回到本頁按「PING 測試」。</p>
+</section>
+<button id="ping" class="secondary">PING 測試（需先儲存 Agent Token）</button>
+<pre id="result">等待操作。</pre>
+<p class="muted">安全提醒：不要把任何 Token 貼到聊天訊息或公開 Issue。完成後請關閉本頁。</p>
+</main>
+<script>
+const endpoint='https://svtkpdmqemidlasowqew.supabase.co/functions/v1/aivault-dawn-runtime';
+const $=id=>document.getElementById(id);
+function auth(){const t=$('controller').value.trim();if(!t)throw Error('請先輸入 Controller Token');return {Authorization:'Bearer '+t,'Content-Type':'application/json'};}
+async function call(action){const r=await fetch(endpoint,{method:'POST',headers:auth(),body:JSON.stringify({action})});let d={};try{d=await r.json()}catch{}if(!r.ok||d.ok===false)throw Error(d.error||('HTTP '+r.status));return d;}
+function show(v){$('result').textContent=typeof v==='string'?v:JSON.stringify(v,null,2);}
+$('health').onclick=async()=>{try{show(await call('bridge_health'))}catch(e){show('失敗：'+e.message)}};
+$('register').onclick=async()=>{if(!confirm('確認向第一基地註冊第二基地 GPT？此操作會建立 Agent 憑證。'))return;try{const d=await call('bridge_register');if(!d.agent_token)throw Error('回應沒有 Agent Token');$('agentToken').textContent=d.agent_token;$('handoff').classList.remove('hidden');show({ok:true,agent:d.agent,token_storage_required:d.token_storage_required});}catch(e){show('REGISTER 失敗：'+e.message)}};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('agentToken').textContent);show('已複製。請貼入 Supabase Secret FIRST_BASE_AGENT_TOKEN。')}catch(e){show('無法自動複製，請長按 Token 文字選取複製。')}};
+$('ping').onclick=async()=>{try{show(await call('bridge_ping'))}catch(e){show('PING 失敗：'+e.message)}};
+</script></body></html>
