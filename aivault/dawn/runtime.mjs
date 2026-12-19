@@ -125,7 +125,6 @@ export function createRuntime({env,fetchImpl=fetch}){
  const memory=(action,body={})=>rpc('aivault_memory',{p_action:action,p_principal:'dawn-runtime',p_instance:DAWN_INSTANCE.instance_id,p_body:body});
  const gitToken=()=>env('DAWN_CROSSBASE_GITHUB_TOKEN')||env('AIVAULT_GITHUB_TOKEN');
 
- const bridge=createBridgeClient({env,fetchImpl});
 
 
  const git=async(url,options={})=>{
