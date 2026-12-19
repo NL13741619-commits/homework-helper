@@ -1,0 +1,29 @@
+name: Dawn Bridge Tests
+
+on:
+  push:
+    branches: [feature/aivault-rebuild]
+    paths:
+      - "aivault/dawn/**"
+      - ".github/workflows/dawn-bridge-tests.yml"
+  pull_request:
+    branches: [feature/aivault-rebuild]
+    paths:
+      - "aivault/dawn/**"
+      - ".github/workflows/dawn-bridge-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  bridge-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Run Dawn bridge tests
+        run: deno test aivault/dawn/runtime.test.mjs
