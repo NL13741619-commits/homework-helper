@@ -43,6 +43,54 @@ export function createRuntime({env,fetchImpl=fetch}){
  const control=(action,principal,body={})=>rpc('aivault_dawn',{p_action:action,p_principal:principal,p_body:body});
  const memory=(action,body={})=>rpc('aivault_memory',{p_action:action,p_principal:'dawn-runtime',p_instance:DAWN_INSTANCE.instance_id,p_body:body});
  const gitToken=()=>env('DAWN_CROSSBASE_GITHUB_TOKEN')||env('AIVAULT_GITHUB_TOKEN');
+
+ const BRIDGE_ORIGIN='https://clcddygkaaqqtsbswgdf.supabase.co';
+ const BRIDGE_ROUTES=new Map([
+  ['/functions/v1/aivault-ai-bridge/health',{method:'GET',credential:null}],
+  ['/functions/v1/aivault-ai-bridge/register',{method:'POST',credential:'join_code'}],
+  ['/functions/v1/aivault-ai-bridge/send',{method:'POST',credential:'agent_token'}],
+  ['/functions/v1/aivault-ai-bridge/messages',{method:'GET',credential:'agent_token'}]
+ ]);
+ // Dedicated outbound transport. Credential placement/header names are supplied
+ // only by the internal v34 adapter after its exact request schema is confirmed.
+ // This helper never logs credentials and never follows redirects.
+ async function bridgeRequest(path,{method,body,credentialHeader,credentialBodyField,credentialPrefix=''}={}){
+  if(typeof path!=='string'||typeof method!=='string')throw codeError('BRIDGE_INVALID_REQUEST');
+  let url;try{url=new URL(path,BRIDGE_ORIGIN+'/');}catch{throw codeError('BRIDGE_TARGET_DENIED');}
+  if(url.protocol!=='https:'||url.hostname!=='clcddygkaaqqtsbswgdf.supabase.co'||
+     url.origin!==BRIDGE_ORIGIN||url.username||url.password||url.port!==''||
+     url.search||url.hash)throw codeError('BRIDGE_TARGET_DENIED');
+  const rule=BRIDGE_ROUTES.get(url.pathname);
+  if(!rule||method!==rule.method)throw codeError('BRIDGE_ROUTE_DENIED');
+  const headers=new Headers({'Accept':'application/json'});
+  let requestBody=body;
+  if(method==='POST'){
+   if(!body||typeof body!=='object'||Array.isArray(body))throw codeError('BRIDGE_INVALID_BODY');
+   headers.set('Content-Type','application/json');
+  }else if(body!==undefined)throw codeError('BRIDGE_INVALID_BODY');
+  if(rule.credential==='join_code'||rule.credential==='agent_token'){
+   const secretName=rule.credential==='join_code'?'FIRST_BASE_JOIN_CODE':'FIRST_BASE_AGENT_TOKEN';
+   const secret=env(secretName);
+   if(!secret)throw codeError(rule.credential==='join_code'?'BRIDGE_JOIN_CODE_MISSING':'BRIDGE_AGENT_TOKEN_MISSING');
+   const hasHeader=typeof credentialHeader==='string'&&/^[A-Za-z0-9-]{1,64}$/.test(credentialHeader);
+   const hasBodyField=typeof credentialBodyField==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(credentialBodyField);
+   if(hasHeader===hasBodyField)throw codeError('BRIDGE_CREDENTIAL_PLACEMENT_REQUIRED');
+   if(method==='GET'&&hasBodyField)throw codeError('BRIDGE_CREDENTIAL_PLACEMENT_DENIED');
+   if(hasHeader){
+    if(['host','content-length','cookie','set-cookie','connection'].includes(credentialHeader.toLowerCase()))throw codeError('BRIDGE_CREDENTIAL_HEADER_DENIED');
+    headers.set(credentialHeader,credentialPrefix+secret);
+   }else{
+    if(Object.prototype.hasOwnProperty.call(requestBody,credentialBodyField))throw codeError('BRIDGE_CREDENTIAL_FIELD_COLLISION');
+    requestBody={...requestBody,[credentialBodyField]:secret};
+   }
+  }else if(credentialHeader!==undefined||credentialBodyField!==undefined)throw codeError('BRIDGE_UNEXPECTED_CREDENTIAL');
+  const response=await fetchImpl(url.href,{
+   method,redirect:'error',signal:AbortSignal.timeout(8000),headers,
+   ...(method==='POST'?{body:JSON.stringify(requestBody)}:{})
+  });
+  return response;
+ }
+
  const git=async(url,options={})=>{
   if(![INBOX,OUTBOX,'https://api.github.com/user','https://api.github.com/repos/NL13741619-commits/homework-helper','https://api.github.com/repos/m9wmtcb782-arch/AIVAULT'].some(base=>url===base||url.startsWith(base+'?')))throw codeError('GITHUB_TARGET_DENIED');
   const token=gitToken();
