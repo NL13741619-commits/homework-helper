@@ -126,3 +126,64 @@ test('unknown outbound POST is reconciled by marker without another POST',async(
  const r=await (await handler(req({action:'run_once',poll:false}))).json();
  assert.equal(r.outbox.status,'OUTBOX_RECONCILED');assert.equal(posts,0);assert.equal(states[0].comment_id,'1234');
 });
+
+
+test('controller can inspect First Base health without any bridge secret',async()=>{
+ let target='';
+ const handler=createRuntime({env:n=>n==='SUPABASE_SERVICE_ROLE_KEY'?'fixture-service-key':undefined,fetchImpl:async(u,o)=>{
+  if(u.endsWith('aivault_dawn_auth'))return json({ok:true,kind:'controller',principal:'fixture-controller',enabled:true});
+  target=String(u);assert.equal(o.method,'GET');return json({ok:true,version:34,status:'ACTIVE'});
+ }});
+ const r=await (await handler(req({action:'bridge_health'}))).json();
+ assert.equal(r.ok,true);assert.equal(r.data.version,34);
+ assert.equal(target,'https://clcddygkaaqqtsbswgdf.supabase.co/functions/v1/aivault-ai-bridge/health');
+});
+
+test('bridge registration places join code in JSON body and returns token only to controller',async()=>{
+ let sent;
+ const handler=createRuntime({env:n=>n==='SUPABASE_SERVICE_ROLE_KEY'?'fixture-service-key':n==='FIRST_BASE_JOIN_CODE'?'fixture-join-code':undefined,fetchImpl:async(u,o)=>{
+  if(u.endsWith('aivault_dawn_auth'))return json({ok:true,kind:'controller',principal:'fixture-controller',enabled:true});
+  sent={u,body:JSON.parse(o.body),headers:o.headers};
+  return json({ok:true,agent:{id:'fixture-agent',agent_key:'gpt-second-base'},agent_token:'fixture-agent-token-'.padEnd(40,'x')});
+ }});
+ const result=await (await handler(req({action:'bridge_register'}))).json();
+ assert.equal(sent.u,'https://clcddygkaaqqtsbswgdf.supabase.co/functions/v1/aivault-ai-bridge/register');
+ assert.equal(sent.body.join_code,'fixture-join-code');
+ assert.equal(sent.headers.get('x-aivault-agent-token'),null);
+ assert.equal(result.agent.id,'fixture-agent');assert.equal(result.agent_token,'fixture-agent-token-'.padEnd(40,'x'));
+});
+
+test('bridge ping and ACK use agent-token header and exact v34 payloads',async()=>{
+ const calls=[];
+ const handler=createRuntime({env:n=>n==='SUPABASE_SERVICE_ROLE_KEY'?'fixture-service-key':n==='FIRST_BASE_AGENT_TOKEN'?'fixture-agent-token':undefined,fetchImpl:async(u,o)=>{
+  if(u.endsWith('aivault_dawn_auth'))return json({ok:true,kind:'controller',principal:'fixture-controller',enabled:true});
+  calls.push({u,o});
+  return json({ok:true,message_id:'fixture-message'});
+ }});
+ await handler(req({action:'bridge_ping'}));
+ await handler(req({action:'bridge_ack',message_id:'fixture-message'}));
+ assert.equal(calls.length,2);
+ assert.equal(calls[0].o.headers.get('x-aivault-agent-token'),'fixture-agent-token');
+ assert.deepEqual(JSON.parse(calls[0].o.body),{content:'PING',message_type:'bridge.ping',metadata:{protocol:'v34'}});
+ assert.deepEqual(JSON.parse(calls[1].o.body),{message_id:'fixture-message',status:'acknowledged'});
+});
+
+test('bridge actions are denied to non-controller agents and never invoke remote bridge',async()=>{
+ let remote=0;
+ const handler=createRuntime({env:n=>n==='SUPABASE_SERVICE_ROLE_KEY'?'fixture-service-key':undefined,fetchImpl:async(u)=>{
+  if(String(u).endsWith('aivault_dawn_auth'))return json({ok:true,kind:'agent',principal:'fixture-agent',enabled:true});
+  remote++;return json({ok:true});
+ }});
+ const r=await handler(req({action:'bridge_ping'}));
+ assert.equal(r.status,403);assert.equal(remote,0);
+});
+
+test('bridge registration fails closed when join code is absent',async()=>{
+ let remote=0;
+ const handler=createRuntime({env:n=>n==='SUPABASE_SERVICE_ROLE_KEY'?'fixture-service-key':undefined,fetchImpl:async(u)=>{
+  if(String(u).endsWith('aivault_dawn_auth'))return json({ok:true,kind:'controller',principal:'fixture-controller',enabled:true});
+  remote++;return json({ok:true});
+ }});
+ const r=await handler(req({action:'bridge_register'}));
+ assert.equal(r.status,503);assert.equal(remote,0);
+});
