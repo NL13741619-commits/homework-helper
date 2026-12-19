@@ -49,7 +49,9 @@ export function createRuntime({env,fetchImpl=fetch}){
   ['/functions/v1/aivault-ai-bridge/health',{method:'GET',credential:null}],
   ['/functions/v1/aivault-ai-bridge/register',{method:'POST',credential:'join_code'}],
   ['/functions/v1/aivault-ai-bridge/send',{method:'POST',credential:'agent_token'}],
-  ['/functions/v1/aivault-ai-bridge/messages',{method:'GET',credential:'agent_token'}]
+  ['/functions/v1/aivault-ai-bridge/messages',{method:'GET',credential:'agent_token',queryKeys:[]}],
+  ['/functions/v1/aivault-ai-bridge/ack',{method:'POST',credential:'agent_token'}],
+  ['/functions/v1/aivault-ai-bridge/heartbeat',{method:'POST',credential:'agent_token'}]
  ]);
  // Dedicated outbound transport. Credential placement/header names are supplied
  // only by the internal v34 adapter after its exact request schema is confirmed.
@@ -57,11 +59,16 @@ export function createRuntime({env,fetchImpl=fetch}){
  async function bridgeRequest(path,{method,body,credentialHeader,credentialBodyField,credentialPrefix=''}={}){
   if(typeof path!=='string'||typeof method!=='string')throw codeError('BRIDGE_INVALID_REQUEST');
   let url;try{url=new URL(path,BRIDGE_ORIGIN+'/');}catch{throw codeError('BRIDGE_TARGET_DENIED');}
-  if(url.protocol!=='https:'||url.hostname!=='clcddygkaaqqtsbswgdf.supabase.co'||
-     url.origin!==BRIDGE_ORIGIN||url.username||url.password||url.port!==''||
-     url.search||url.hash)throw codeError('BRIDGE_TARGET_DENIED');
+  if(url.protocol!=='https:'||url.host!=='clcddygkaaqqtsbswgdf.supabase.co'||
+     url.origin!==BRIDGE_ORIGIN||url.username||url.password||url.hash)
+   throw codeError('BRIDGE_TARGET_DENIED');
   const rule=BRIDGE_ROUTES.get(url.pathname);
   if(!rule||method!==rule.method)throw codeError('BRIDGE_ROUTE_DENIED');
+  // messages query parameters remain denied until First Base supplies its
+  // exact pagination/filter contract; no guessed cursor/limit names.
+  const queryKeys=rule.queryKeys||[];
+  for(const key of url.searchParams.keys())if(!queryKeys.includes(key))throw codeError('BRIDGE_QUERY_DENIED');
+  if(url.searchParams.size!==0)throw codeError('BRIDGE_QUERY_DENIED');
   const headers=new Headers({'Accept':'application/json'});
   let requestBody=body;
   if(method==='POST'){
