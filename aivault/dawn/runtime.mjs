@@ -33,43 +33,36 @@ export function inspectMessage(comment,now=Date.now()){
  return {accept:true,message_id:e.message_id,question};
 }
 
-export function createRuntime({env,fetchImpl=fetch}){
- const service=env('SUPABASE_SERVICE_ROLE_KEY');
- const rpc=async(name,body)=>{
-  if(!service)throw codeError('SERVER_CONTROL_CREDENTIAL_MISSING');
-  const response=await fetchImpl(`${BASE}/rest/v1/rpc/${name}`,{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{apikey:service,Authorization:`Bearer ${service}`,'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!response.ok)throw codeError('CONTROL_UNAVAILABLE');return JSON.parse(await limitedText(response.body,131072));
- };
- const control=(action,principal,body={})=>rpc('aivault_dawn',{p_action:action,p_principal:principal,p_body:body});
- const memory=(action,body={})=>rpc('aivault_memory',{p_action:action,p_principal:'dawn-runtime',p_instance:DAWN_INSTANCE.instance_id,p_body:body});
- const gitToken=()=>env('DAWN_CROSSBASE_GITHUB_TOKEN')||env('AIVAULT_GITHUB_TOKEN');
+const BRIDGE_ORIGIN='https://clcddygkaaqqtsbswgdf.supabase.co';
+const BRIDGE_ROUTES=new Map([
+ ['/functions/v1/aivault-ai-bridge/health',{method:'GET',credential:null}],
+ ['/functions/v1/aivault-ai-bridge/register',{method:'POST',credential:'join_code'}],
+ ['/functions/v1/aivault-ai-bridge/send',{method:'POST',credential:'agent_token'}],
+ ['/functions/v1/aivault-ai-bridge/messages',{method:'GET',credential:'agent_token',queryKeys:['status']}],
+ ['/functions/v1/aivault-ai-bridge/ack',{method:'POST',credential:'agent_token'}],
+ ['/functions/v1/aivault-ai-bridge/heartbeat',{method:'POST',credential:'agent_token'}]
+]);
+const BRIDGE_MESSAGE_STATUSES=new Set(['unread','read','acknowledged','failed']);
 
- const BRIDGE_ORIGIN='https://clcddygkaaqqtsbswgdf.supabase.co';
- const BRIDGE_ROUTES=new Map([
-  ['/functions/v1/aivault-ai-bridge/health',{method:'GET',credential:null}],
-  ['/functions/v1/aivault-ai-bridge/register',{method:'POST',credential:'join_code'}],
-  ['/functions/v1/aivault-ai-bridge/send',{method:'POST',credential:'agent_token'}],
-  ['/functions/v1/aivault-ai-bridge/messages',{method:'GET',credential:'agent_token',queryKeys:[]}],
-  ['/functions/v1/aivault-ai-bridge/ack',{method:'POST',credential:'agent_token'}],
-  ['/functions/v1/aivault-ai-bridge/heartbeat',{method:'POST',credential:'agent_token'}]
- ]);
- // Dedicated outbound transport. Credential placement/header names are supplied
- // only by the internal v34 adapter after its exact request schema is confirmed.
- // This helper never logs credentials and never follows redirects.
- async function bridgeRequest(path,{method,body,credentialHeader,credentialBodyField,credentialPrefix=''}={}){
-  if(typeof path!=='string'||typeof method!=='string')throw codeError('BRIDGE_INVALID_REQUEST');
+// Exported client keeps transport independently testable. It never logs secrets.
+export function createBridgeClient({env,fetchImpl=fetch}){
+ async function bridgeRequest(path,{method,body,credentialHeader,credentialBodyField,query={}}={}){
+  if(typeof path!=='string'||typeof method!=='string'||!query||typeof query!=='object'||Array.isArray(query))
+   throw codeError('BRIDGE_INVALID_REQUEST');
   let url;try{url=new URL(path,BRIDGE_ORIGIN+'/');}catch{throw codeError('BRIDGE_TARGET_DENIED');}
   if(url.protocol!=='https:'||url.host!=='clcddygkaaqqtsbswgdf.supabase.co'||
      url.origin!==BRIDGE_ORIGIN||url.username||url.password||url.hash)
    throw codeError('BRIDGE_TARGET_DENIED');
   const rule=BRIDGE_ROUTES.get(url.pathname);
   if(!rule||method!==rule.method)throw codeError('BRIDGE_ROUTE_DENIED');
-  // messages query parameters remain denied until First Base supplies its
-  // exact pagination/filter contract; no guessed cursor/limit names.
-  const queryKeys=rule.queryKeys||[];
-  for(const key of url.searchParams.keys())if(!queryKeys.includes(key))throw codeError('BRIDGE_QUERY_DENIED');
-  if(url.searchParams.size!==0)throw codeError('BRIDGE_QUERY_DENIED');
-  const headers=new Headers({'Accept':'application/json'});
+  for(const key of Object.keys(query))if(!rule.queryKeys?.includes(key))throw codeError('BRIDGE_QUERY_DENIED');
+  if(url.searchParams.size)throw codeError('BRIDGE_QUERY_DENIED');
+  if(url.pathname.endsWith('/messages')){
+   if(Object.keys(query).length!==1||!BRIDGE_MESSAGE_STATUSES.has(query.status))
+    throw codeError('BRIDGE_QUERY_DENIED');
+   url.searchParams.set('status',query.status);
+  }else if(Object.keys(query).length)throw codeError('BRIDGE_QUERY_DENIED');
+  const headers=new Headers({Accept:'application/json'});
   let requestBody=body;
   if(method==='POST'){
    if(!body||typeof body!=='object'||Array.isArray(body))throw codeError('BRIDGE_INVALID_BODY');
@@ -84,19 +77,56 @@ export function createRuntime({env,fetchImpl=fetch}){
    if(hasHeader===hasBodyField)throw codeError('BRIDGE_CREDENTIAL_PLACEMENT_REQUIRED');
    if(method==='GET'&&hasBodyField)throw codeError('BRIDGE_CREDENTIAL_PLACEMENT_DENIED');
    if(hasHeader){
-    if(['host','content-length','cookie','set-cookie','connection'].includes(credentialHeader.toLowerCase()))throw codeError('BRIDGE_CREDENTIAL_HEADER_DENIED');
-    headers.set(credentialHeader,credentialPrefix+secret);
+    if(['host','content-length','cookie','set-cookie','connection'].includes(credentialHeader.toLowerCase()))
+     throw codeError('BRIDGE_CREDENTIAL_HEADER_DENIED');
+    headers.set(credentialHeader,secret);
    }else{
-    if(Object.prototype.hasOwnProperty.call(requestBody,credentialBodyField))throw codeError('BRIDGE_CREDENTIAL_FIELD_COLLISION');
+    if(Object.prototype.hasOwnProperty.call(requestBody,credentialBodyField))
+     throw codeError('BRIDGE_CREDENTIAL_FIELD_COLLISION');
     requestBody={...requestBody,[credentialBodyField]:secret};
    }
-  }else if(credentialHeader!==undefined||credentialBodyField!==undefined)throw codeError('BRIDGE_UNEXPECTED_CREDENTIAL');
-  const response=await fetchImpl(url.href,{
-   method,redirect:'error',signal:AbortSignal.timeout(8000),headers,
-   ...(method==='POST'?{body:JSON.stringify(requestBody)}:{})
-  });
-  return response;
+  }else if(credentialHeader!==undefined||credentialBodyField!==undefined)
+   throw codeError('BRIDGE_UNEXPECTED_CREDENTIAL');
+  return fetchImpl(url.href,{method,redirect:'error',signal:AbortSignal.timeout(8000),headers,
+   ...(method==='POST'?{body:JSON.stringify(requestBody)}:{})});
  }
+ const tokenHeader='x-aivault-agent-token';
+ return Object.freeze({
+  request:bridgeRequest,
+  health:()=>bridgeRequest('/functions/v1/aivault-ai-bridge/health',{method:'GET'}),
+  register:()=>bridgeRequest('/functions/v1/aivault-ai-bridge/register',{
+   method:'POST',credentialBodyField:'join_code',
+   body:{agent_key:'gpt-second-base',display_name:'第二基地 GPT',agent_type:'ai_agent',
+    role:'cross_base_gpt',capabilities:['bridge_send','bridge_receive'],
+    permissions:{message_write:true,task_progress_write:true,task_result_write:true,review_write:false,owner_control:false}}
+  }),
+  send:(content,message_type='bridge.message',metadata={protocol:'v34'})=>
+   bridgeRequest('/functions/v1/aivault-ai-bridge/send',{method:'POST',credentialHeader:tokenHeader,
+    body:{content,message_type,metadata}}),
+  ping:()=>bridgeRequest('/functions/v1/aivault-ai-bridge/send',{method:'POST',credentialHeader:tokenHeader,
+   body:{content:'PING',message_type:'bridge.ping',metadata:{protocol:'v34'}}}),
+  messages:(status='unread')=>bridgeRequest('/functions/v1/aivault-ai-bridge/messages',{
+   method:'GET',credentialHeader:tokenHeader,query:{status}}),
+  ack:message_id=>bridgeRequest('/functions/v1/aivault-ai-bridge/ack',{method:'POST',credentialHeader:tokenHeader,
+   body:{message_id,status:'acknowledged'}}),
+  heartbeat:()=>bridgeRequest('/functions/v1/aivault-ai-bridge/heartbeat',{method:'POST',credentialHeader:tokenHeader,
+   body:{status:'online'}})
+ });
+}
+
+export function createRuntime({env,fetchImpl=fetch}){
+ const service=env('SUPABASE_SERVICE_ROLE_KEY');
+ const rpc=async(name,body)=>{
+  if(!service)throw codeError('SERVER_CONTROL_CREDENTIAL_MISSING');
+  const response=await fetchImpl(`${BASE}/rest/v1/rpc/${name}`,{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),headers:{apikey:service,Authorization:`Bearer ${service}`,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!response.ok)throw codeError('CONTROL_UNAVAILABLE');return JSON.parse(await limitedText(response.body,131072));
+ };
+ const control=(action,principal,body={})=>rpc('aivault_dawn',{p_action:action,p_principal:principal,p_body:body});
+ const memory=(action,body={})=>rpc('aivault_memory',{p_action:action,p_principal:'dawn-runtime',p_instance:DAWN_INSTANCE.instance_id,p_body:body});
+ const gitToken=()=>env('DAWN_CROSSBASE_GITHUB_TOKEN')||env('AIVAULT_GITHUB_TOKEN');
+
+ const bridge=createBridgeClient({env,fetchImpl});
+
 
  const git=async(url,options={})=>{
   if(![INBOX,OUTBOX,'https://api.github.com/user','https://api.github.com/repos/NL13741619-commits/homework-helper','https://api.github.com/repos/m9wmtcb782-arch/AIVAULT'].some(base=>url===base||url.startsWith(base+'?')))throw codeError('GITHUB_TARGET_DENIED');
