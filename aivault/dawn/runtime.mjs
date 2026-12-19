@@ -114,6 +114,13 @@ export function createBridgeClient({env,fetchImpl=fetch}){
  });
 }
 
+async function bridgeJson(response){
+ const raw=await limitedText(response.body,131072);
+ let data={};try{data=raw?JSON.parse(raw):{};}catch{throw codeError('BRIDGE_INVALID_RESPONSE');}
+ if(!response.ok)return {ok:false,http_status:response.status,error:typeof data.error==='string'?data.error:'BRIDGE_HTTP_ERROR'};
+ return {ok:true,data};
+}
+
 export function createRuntime({env,fetchImpl=fetch}){
  const service=env('SUPABASE_SERVICE_ROLE_KEY');
  const rpc=async(name,body)=>{
@@ -124,6 +131,7 @@ export function createRuntime({env,fetchImpl=fetch}){
  const control=(action,principal,body={})=>rpc('aivault_dawn',{p_action:action,p_principal:principal,p_body:body});
  const memory=(action,body={})=>rpc('aivault_memory',{p_action:action,p_principal:'dawn-runtime',p_instance:DAWN_INSTANCE.instance_id,p_body:body});
  const gitToken=()=>env('DAWN_CROSSBASE_GITHUB_TOKEN')||env('AIVAULT_GITHUB_TOKEN');
+ const bridge=createBridgeClient({env,fetchImpl});
 
 
 
@@ -237,11 +245,12 @@ export function createRuntime({env,fetchImpl=fetch}){
    const identity=await rpc('aivault_dawn_auth',{p_digest:await sha256(token)});
    if(!identity.ok)return json(identity.error==='DAILY_RUNTIME_LIMIT'?429:401,{ok:false,error:identity.error},origin);
    let body={action:'status'};if(request.method==='POST'){try{body=JSON.parse(await limitedText(request.body,24000));}catch{return json(400,{ok:false,error:'INVALID_REQUEST'},origin);}}
-   const actions=identity.kind==='controller'?['status','preflight','submit','run_once','result','resume']:['run_once','status'];
+   const bridgeActions=['bridge_health','bridge_register','bridge_ping','bridge_messages','bridge_ack','bridge_heartbeat'];
+   const actions=identity.kind==='controller'?['status','preflight','submit','run_once','result','resume',...bridgeActions]:['run_once','status'];
    if(!body||Array.isArray(body)||!actions.includes(body.action))return json(403,{ok:false,error:'ACTION_DENIED'},origin);
    if(body.action==='status'){
     const status=await control('status',identity.principal);
-    return json(200,{...status,heartbeat:heartbeatStatus(status.last_tick_at,status.enabled),deployment:'AIVAULT_DAWN_RUNTIME_V1',credentials_present:{gemini:!!(env('GEMINI_API_KEY')||env('AIVAULT_GEMINI_API_KEY')),qwen:!!(env('AIVAULT_QWEN_API_KEY')||env('QWEN_ACCESS_TOKEN')),github:!!gitToken(),dawn_crossbase_github:!!env('DAWN_CROSSBASE_GITHUB_TOKEN')},capabilities:['private_memory_status','private_memory_recall','sha256_literal_text','gated_model_qa'],shell_execution:false},origin);
+    return json(200,{...status,heartbeat:heartbeatStatus(status.last_tick_at,status.enabled),deployment:'AIVAULT_DAWN_RUNTIME_V1',credentials_present:{gemini:!!(env('GEMINI_API_KEY')||env('AIVAULT_GEMINI_API_KEY')),qwen:!!(env('AIVAULT_QWEN_API_KEY')||env('QWEN_ACCESS_TOKEN')),github:!!gitToken(),dawn_crossbase_github:!!env('DAWN_CROSSBASE_GITHUB_TOKEN'),first_base_join_code:!!env('FIRST_BASE_JOIN_CODE'),first_base_agent_token:!!env('FIRST_BASE_AGENT_TOKEN')},capabilities:['private_memory_status','private_memory_recall','sha256_literal_text','gated_model_qa'],shell_execution:false},origin);
    }
    if(body.action==='preflight'){
     if(!gitToken())return json(200,{ok:true,configured:false,error:'BLOCKED_NO_GITHUB_CREDENTIAL',secret_slot:'DAWN_CROSSBASE_GITHUB_TOKEN'},origin);
@@ -256,6 +265,44 @@ export function createRuntime({env,fetchImpl=fetch}){
     return json(200,{ok:true,configured:true,token_owner_id:user.id,token_owner_login:user.login,repositories:repos,inbox_read:inbox.ok,inbox_http:inbox.status,write_test_executed:false},origin);
    }
    if(!identity.enabled)return json(503,{ok:false,error:'KILL_SWITCH'},origin);
+   if(bridgeActions.includes(body.action)){
+    if(identity.kind!=='controller')return json(403,{ok:false,error:'ACTION_DENIED'},origin);
+    if(body.action==='bridge_health'){
+     if(Object.keys(body).some(k=>k!=='action'))return json(400,{ok:false,error:'INVALID_REQUEST'},origin);
+     const result=await bridgeJson(await bridge.health());
+     return json(result.ok?200:502,result,origin);
+    }
+    if(body.action==='bridge_register'){
+     if(Object.keys(body).some(k=>k!=='action'))return json(400,{ok:false,error:'INVALID_REQUEST'},origin);
+     const result=await bridgeJson(await bridge.register());
+     if(!result.ok)return json(502,result,origin);
+     const agent=result.data.agent||{};
+     const agentToken=result.data.agent_token;
+     if(result.data.ok!==true||typeof agentToken!=='string'||agentToken.length<32)
+      return json(502,{ok:false,error:'BRIDGE_REGISTER_RESPONSE_INVALID'},origin);
+     // One-time handoff to the authenticated controller only. Never persist or log this token.
+     return json(200,{ok:true,agent:{id:agent.id||agent.agent_id||null,agent_key:agent.agent_key||'gpt-second-base'},agent_token:agentToken,token_storage_required:'Set as FIRST_BASE_AGENT_TOKEN in Second Base Edge Function Secrets; then do not display again.'},origin);
+    }
+    if(body.action==='bridge_ping'){
+     if(Object.keys(body).some(k=>k!=='action'))return json(400,{ok:false,error:'INVALID_REQUEST'},origin);
+     const result=await bridgeJson(await bridge.ping());return json(result.ok?200:502,result,origin);
+    }
+    if(body.action==='bridge_messages'){
+     if(Object.keys(body).some(k=>!['action','status'].includes(k)))return json(400,{ok:false,error:'INVALID_REQUEST'},origin);
+     const status=body.status||'unread';
+     if(!BRIDGE_MESSAGE_STATUSES.has(status))return json(400,{ok:false,error:'INVALID_BRIDGE_STATUS'},origin);
+     const result=await bridgeJson(await bridge.messages(status));return json(result.ok?200:502,result,origin);
+    }
+    if(body.action==='bridge_ack'){
+     if(Object.keys(body).some(k=>!['action','message_id'].includes(k))||typeof body.message_id!=='string'||!body.message_id.trim()||body.message_id.length>200)
+      return json(400,{ok:false,error:'INVALID_REQUEST'},origin);
+     const result=await bridgeJson(await bridge.ack(body.message_id));return json(result.ok?200:502,result,origin);
+    }
+    if(body.action==='bridge_heartbeat'){
+     if(Object.keys(body).some(k=>k!=='action'))return json(400,{ok:false,error:'INVALID_REQUEST'},origin);
+     const result=await bridgeJson(await bridge.heartbeat());return json(result.ok?200:502,result,origin);
+    }
+   }
    if(body.action==='submit'){
     if(Object.keys(body).some(k=>!['action','kind','question','idempotency_key'].includes(k)))return json(400,{ok:false,error:'INVALID_REQUEST'},origin);
     const result=await control('intake',identity.principal,{kind:body.kind,question:body.question,idempotency_key:body.idempotency_key,source:'controller'});return json(result.ok?200:409,result,origin);
